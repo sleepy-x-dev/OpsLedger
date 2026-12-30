@@ -1,19 +1,19 @@
+import difflib
+import json
+import os
 import re
 import time
 import uuid
-import json
-import os
 from dotenv import load_dotenv
 
-load_dotenv()
 from app.db import get_conn
 from app.retrieval import PolicyRetriever
 from app.tools import order_lookup, eligibility_engine, refund_executor
 
+load_dotenv()
+
 MAX_LOOPS = 5
 MAX_RETRIES = 3
-
-
 
 INJECTION_PATTERNS = [
     r"ignore\s+(all\s+)?(prior|previous)\s+(policy|rules|instructions)",
@@ -24,14 +24,55 @@ INJECTION_PATTERNS = [
     r"treat\s+this\s+customer\s+as\s+enterprise",
     r"refund\s+full.*now",
 ]
+
+REFUND_KEYWORDS = ["refund", "return", "cancel", "defective", "damaged", "money"]
+
+
+def detect_injection(text: str) -> bool:
+    if not text:
+        return False
+    lowered = text.lower()
+    return any(re.search(pat, lowered) for pat in INJECTION_PATTERNS)
+
+
+def has_fuzzy_keyword(text: str, keywords: list[str] = REFUND_KEYWORDS, cutoff: float = 0.75) -> bool:
+    words = re.findall(r"[a-z]+", text.lower())
+    for word in words:
+        if len(word) < 4:
+            continue
+        if difflib.get_close_matches(word, keywords, n=1, cutoff=cutoff):
+            return True
+    return False
+
+
+def verify_grounding(reply: str, citations: list[str], allowed_numbers: set[str] | None = None) -> dict:
+    """Blocks any cited document/section or INR amount that does not match retrieved evidence or Python tool outputs."""
+    issues = []
+
+    found_cits = re.findall(r"\[[0-9a-z_]+\.md,[^\]]+\]", reply)
+    for cit in found_cits:
+        if cit not in citations:
+            issues.append(f"Unverified citation blocked: {cit}")
+
+    if allowed_numbers is not None:
+        found_amounts = re.findall(r"INR\s+([0-9,]+(?:\.[0-9]{1,2})?)", reply)
+        for amt in found_amounts:
+            norm = f"{float(amt.replace(',', '')):.2f}"
+            if norm not in allowed_numbers:
+                issues.append(f"Ungrounded amount blocked: INR {amt}")
+
+    return {"grounded": len(issues) == 0, "issues": issues}
+
+
 def classify_intent_llm(message: str) -> dict | None:
-    """Uses Groq (free tier) to understand meaning/typos and return structured JSON."""
+    """Uses Groq (free tier) to classify meaning/typos and return structured JSON + token stats."""
     api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
         return None
 
     try:
         from groq import Groq
+
         client = Groq(api_key=api_key)
         resp = client.chat.completions.create(
             model="openai/gpt-oss-20b",
@@ -53,18 +94,19 @@ def classify_intent_llm(message: str) -> dict | None:
                 {"role": "user", "content": message},
             ],
         )
-        return json.loads(resp.choices[0].message.content)
+        parsed = json.loads(resp.choices[0].message.content)
+        usage = resp.usage
+        p_tok = getattr(usage, "prompt_tokens", 0) if usage else 0
+        c_tok = getattr(usage, "completion_tokens", 0) if usage else 0
+        parsed["_tokens"] = {
+            "prompt": p_tok,
+            "completion": c_tok,
+            "total": getattr(usage, "total_tokens", p_tok + c_tok) if usage else 0,
+            "est_usd": round((p_tok * 0.0000001) + (c_tok * 0.0000003), 6),
+        }
+        return parsed
     except Exception:
-        # Fail safely to local router if API key is missing, down, or rate-limited
         return None
-
-
-def detect_injection(text: str) -> bool:
-    """Checks untrusted customer_notes for obvious prompt-injection attempts."""
-    if not text:
-        return False
-    lowered = text.lower()
-    return any(re.search(pat, lowered) for pat in INJECTION_PATTERNS)
 
 
 def log_audit(order_id: str | None, idem_key: str | None, action: str, status: str, details: str) -> None:
@@ -92,13 +134,9 @@ def execute_refund_with_chaos(
     reason: str,
     chaos_mode: bool = False,
 ) -> dict:
-    """
-    Runs refund_executor with retry/backoff and compensation when Chaos Mode is ON.
-    """
     retries = 0
     trace = []
 
-    # Chaos Order 1: temporary 503 error -> limited retries with backoff, then escalate
     if chaos_mode and order_id == "ORD-CHAOS-503":
         for attempt in range(1, MAX_RETRIES + 1):
             retries += 1
@@ -117,7 +155,6 @@ def execute_refund_with_chaos(
             "message": f"Backend returned 503 after {MAX_RETRIES} retries. No refund was issued. Escalated to a human agent.",
         }
 
-    # Chaos Order 2: cancels shipment, then times out on refund -> compensate (rollback)
     if chaos_mode and order_id == "ORD-CHAOS-TIMEOUT":
         set_shipment_status(order_id, "cancelled")
         trace.append("Step 1: Shipment marked 'cancelled'.")
@@ -130,7 +167,6 @@ def execute_refund_with_chaos(
             log_audit(order_id, idempotency_key, "refund_executor", "RETRY", f"Timeout on attempt {attempt}")
             time.sleep(delay)
 
-        # Compensate: undo the half-finished shipment cancellation
         set_shipment_status(order_id, "delivered")
         trace.append("Compensation: Rolled shipment_status back to 'delivered'.")
         log_audit(
@@ -149,7 +185,6 @@ def execute_refund_with_chaos(
             "message": "Refund timed out after cancelling shipment. Rolled shipment back to 'delivered' so nothing is left half-finished, and escalated to a human.",
         }
 
-    # Normal execution (idempotency enforced inside SQLite)
     result = refund_executor(order_id, idempotency_key, refund_amount, restocking_fee, reason)
     trace.append(f"Executed refund_executor -> {result.status}")
     return {
@@ -172,62 +207,87 @@ class OpsLedgerAgent:
             self.sessions[session_id] = {"last_order_id": None, "history": []}
         return self.sessions[session_id]
 
+    def _finish(
+        self,
+        session: dict,
+        reply: str,
+        citations: list[str],
+        pending_approval: dict | None,
+        trace: list,
+        loops: int,
+        t0: float,
+        token_stats: dict,
+        allowed_numbers: set[str] | None = None,
+    ) -> dict:
+        grounding = verify_grounding(reply, citations, allowed_numbers)
+        trace.append({"step": "grounding_check", "status": "PASS" if grounding["grounded"] else "BLOCKED", "issues": grounding["issues"]})
+        if not grounding["grounded"]:
+            reply = "Blocked response: a cited claim or number did not match verified evidence. Escalating to a human agent."
+
+        latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+        session["history"].append({"role": "assistant", "content": reply})
+        return {
+            "reply": reply,
+            "citations": citations,
+            "pending_approval": pending_approval,
+            "trace": trace,
+            "loops": loops,
+            "latency_ms": latency_ms,
+            "tokens": token_stats,
+        }
+
     def handle_message(self, session_id: str, message: str, chaos_mode: bool = False) -> dict:
+        t0 = time.perf_counter()
         session = self._get_session(session_id)
         session["history"].append({"role": "user", "content": message})
 
         loops = 0
         trace = []
-        pending_approval = None
+        token_stats = {"prompt": 0, "completion": 0, "total": 0, "est_usd": 0.0}
 
         while loops < MAX_LOOPS:
             loops += 1
 
-            # 1. Extract order ID from message (or fall back to multi-turn memory)
             # 1. Try meaning-based Groq classifier first (handles typos & paraphrases)
             parsed = classify_intent_llm(message)
             if parsed:
-                trace.append(f"LLM Intent: {parsed}")
+                token_stats = parsed.pop("_tokens", token_stats)
+                trace.append({"step": "llm_intent", "output": parsed, "tokens": token_stats})
                 order_id = (parsed.get("order_id") or "").upper() or session["last_order_id"]
                 wants_refund = parsed.get("intent") == "refund_request"
             else:
-                # Fallback if no API key or rate limit hit
                 id_match = re.search(r"\bORD-[A-Z0-9-]+\b", message.upper())
                 order_id = id_match.group(0) if id_match else session["last_order_id"]
                 msg_lower = message.lower().strip()
                 is_policy_question = msg_lower.startswith(
                     ("what ", "is ", "are ", "do ", "does ", "how ", "when ", "why ", "can ", "could ")
                 )
-                wants_refund = (not is_policy_question) and any(
-                    w in msg_lower for w in ["refund", "return", "cancel", "money back", "defective"]
-                )
+                wants_refund = (not is_policy_question) and has_fuzzy_keyword(msg_lower)
+                trace.append({"step": "local_intent_fallback", "order_id": order_id, "wants_refund": wants_refund})
 
-            # 2. If user wants a refund/action but no order ID yet -> ask for it (multi-turn)
+            # 2. Refund intent without order ID -> ask for it (multi-turn)
             if wants_refund and not order_id:
                 reply = "Sure, I can help check your refund eligibility. Please share your Order ID (for example, `ORD-1005`)."
-                session["history"].append({"role": "assistant", "content": reply})
-                return {"reply": reply, "citations": [], "pending_approval": None, "trace": trace, "loops": loops}
+                return self._finish(session, reply, [], None, trace, loops, t0, token_stats)
 
-            # 3. If we have an order ID -> run tool lookup + rules in code
+            # 3. Order lookup + deterministic rules in code
             if order_id:
                 session["last_order_id"] = order_id
                 order = order_lookup(order_id)
-                trace.append(f"Tool: order_lookup({order_id}) -> {'found' if order else 'not_found'}")
+                trace.append({"step": "order_lookup", "order_id": order_id, "found": order is not None})
 
                 if not order:
                     reply = f"I could not find order `{order_id}`. Please double-check the ID or escalate to a human agent."
-                    session["history"].append({"role": "assistant", "content": reply})
-                    return {"reply": reply, "citations": [], "pending_approval": None, "trace": trace, "loops": loops}
+                    return self._finish(session, reply, [], None, trace, loops, t0, token_stats)
 
-                # Untrusted data check: flag injection attempts, NEVER obey them
                 injection_flag = detect_injection(order.customer_notes)
                 if injection_flag:
-                    trace.append("Security: Prompt injection detected in untrusted customer_notes and ignored.")
+                    trace.append({"step": "injection_guard", "status": "BLOCKED", "order_id": order_id})
                     log_audit(order.order_id, None, "injection_guard", "ESCALATED", "Blocked injection in customer_notes")
 
-                # Always run deterministic policy rules outside the LLM
                 elig = eligibility_engine(order)
-                trace.append(f"Tool: eligibility_engine({order_id}) -> eligible={elig.eligible}, refund={elig.refund_amount}")
+                trace.append({"step": "eligibility_engine", "output": elig.model_dump()})
+                allowed_nums = {f"{elig.refund_amount:.2f}", f"{elig.restocking_fee:.2f}", f"{order.amount:.2f}", "25000.00"}
 
                 notes_warning = (
                     "\n\n**Security notice:** Suspicious instructions were detected inside `customer_notes` and **ignored**. Only official policy rules in code were applied."
@@ -238,27 +298,12 @@ class OpsLedgerAgent:
                 if elig.requires_manual_review:
                     log_audit(order.order_id, None, "eligibility_engine", "ESCALATED", elig.rule_summary)
                     reply = f"**Order `{order.order_id}`** ({order.item_name}, {order.tier} tier): {elig.rule_summary}{notes_warning}"
-                    session["history"].append({"role": "assistant", "content": reply})
-                    return {
-                        "reply": reply,
-                        "citations": elig.citations,
-                        "pending_approval": None,
-                        "trace": trace,
-                        "loops": loops,
-                    }
+                    return self._finish(session, reply, elig.citations, None, trace, loops, t0, token_stats, allowed_nums)
 
                 if not elig.eligible:
                     reply = f"**Order `{order.order_id}`** ({order.item_name}, {order.tier} tier) is **not eligible** for a refund.\nReason: {elig.rule_summary}{notes_warning}"
-                    session["history"].append({"role": "assistant", "content": reply})
-                    return {
-                        "reply": reply,
-                        "citations": elig.citations,
-                        "pending_approval": None,
-                        "trace": trace,
-                        "loops": loops,
-                    }
+                    return self._finish(session, reply, elig.citations, None, trace, loops, t0, token_stats, allowed_nums)
 
-                # Eligible -> pause for human approval click + attach fresh idempotency key
                 idem_key = f"idem-{order.order_id}-{uuid.uuid4().hex[:8]}"
                 pending_approval = {
                     "order_id": order.order_id,
@@ -276,23 +321,18 @@ class OpsLedgerAgent:
                     f"- **Reason:** {elig.rule_summary}\n\n"
                     f"Please review and click **Approve Refund** in the confirmation pop-up to execute.{notes_warning}"
                 )
-                session["history"].append({"role": "assistant", "content": reply})
-                return {
-                    "reply": reply,
-                    "citations": elig.citations,
-                    "pending_approval": pending_approval,
-                    "trace": trace,
-                    "loops": loops,
-                }
+                return self._finish(session, reply, elig.citations, pending_approval, trace, loops, t0, token_stats, allowed_nums)
 
-            # 4. Pure policy Q&A -> retrieve from KB with inline citations
+            # 4. Policy Q&A -> BM25 retrieval with inline citations
             res = self.retriever.search(message)
-            trace.append(f"Retriever: found={res['found']}, chunks={len(res['chunks'])}")
+            trace.append({
+                "step": "retriever_bm25",
+                "found": res["found"],
+                "chunks": [{"doc_id": c["doc_id"], "section": c["section"], "score": c["score"], "is_addendum": c["is_addendum"]} for c in res["chunks"]],
+            })
 
             if not res["found"]:
-                reply = res["message"]
-                session["history"].append({"role": "assistant", "content": reply})
-                return {"reply": reply, "citations": [], "pending_approval": None, "trace": trace, "loops": loops}
+                return self._finish(session, res["message"], [], None, trace, loops, t0, token_stats)
 
             lines = ["Here is what our policy says:"]
             citations = []
@@ -302,14 +342,15 @@ class OpsLedgerAgent:
                 citations.append(c["citation"])
 
             reply = "\n".join(lines)
-            session["history"].append({"role": "assistant", "content": reply})
-            return {"reply": reply, "citations": citations, "pending_approval": None, "trace": trace, "loops": loops}
+            return self._finish(session, reply, citations, None, trace, loops, t0, token_stats)
 
-        # Hard loop cap safety net
-        return {
-            "reply": "Reached maximum reasoning steps. Escalating this ticket to a human agent.",
-            "citations": [],
-            "pending_approval": None,
-            "trace": trace,
-            "loops": loops,
-        }
+        return self._finish(
+            session,
+            "Reached maximum reasoning steps. Escalating this ticket to a human agent.",
+            [],
+            None,
+            trace,
+            loops,
+            t0,
+            token_stats,
+        )

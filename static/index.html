@@ -3,95 +3,377 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpsLedger — AI Support Agent</title>
+  <title>OpsLedger — Support Ops</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <style>
-    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; background: #0f172a; color: #e2e8f0; }
-    header { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; background: #1e293b; border-bottom: 1px solid #334155; }
-    header h1 { margin: 0; font-size: 1.1rem; }
-    .toggle { display: flex; align-items: center; gap: 8px; font-size: 0.9rem; background: #334155; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
-    .layout { display: grid; grid-template-columns: 1fr 1.2fr; gap: 16px; padding: 16px; height: calc(100vh - 58px); }
-    .card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; overflow: hidden; }
-    .presets { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-    .presets button { background: #334155; color: #e2e8f0; border: 1px solid #475569; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 0.8rem; }
-    .presets button:hover { background: #475569; }
-    #chat-box { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 6px 0; }
-    .msg { padding: 10px 12px; border-radius: 8px; max-width: 92%; font-size: 0.88rem; white-space: pre-wrap; line-height: 1.4; }
-    .msg.user { align-self: flex-end; background: #2563eb; color: #fff; }
-    .msg.bot { align-self: flex-start; background: #0f172a; border: 1px solid #334155; }
-    .citations { margin-top: 6px; font-size: 0.75rem; color: #94a3b8; }
-    .chat-input { display: flex; gap: 8px; margin-top: 10px; }
-    .chat-input input { flex: 1; padding: 10px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #fff; }
-    .chat-input button, .btn-primary { background: #2563eb; color: #fff; border: none; padding: 10px 14px; border-radius: 6px; cursor: pointer; font-weight: 600; }
-    .btn-danger { background: #dc2626; color: #fff; border: none; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 0.75rem; }
-    .tables { overflow-y: auto; gap: 12px; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.78rem; margin-bottom: 14px; }
-    th, td { border-bottom: 1px solid #334155; padding: 6px; text-align: left; }
-    th { color: #94a3b8; position: sticky; top: 0; background: #1e293b; }
-    h3 { margin: 8px 0 6px; font-size: 0.9rem; color: #cbd5e1; }
-    /* Modal */
-    .modal-bg { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.65); align-items: center; justify-content: center; }
-    .modal { background: #1e293b; border: 1px solid #475569; border-radius: 10px; padding: 20px; width: 420px; max-width: 92vw; }
-    .modal h2 { margin-top: 0; font-size: 1.05rem; }
-    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-    .btn-sec { background: #475569; color: #fff; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer; }
+    :root {
+      --bg: #f6f3ec;
+      --surface: #fbf9f5;
+      --ink: #1a1917;
+      --muted: #68635a;
+      --line: #ded8cc;
+      --accent: #c2410c;      /* warm terracotta */
+      --accent-soft: #f9ebe4;
+      --ok: #166534;
+      --ok-soft: #e6f2ea;
+      --warn: #92400e;
+      --warn-soft: #f7eedc;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); font-family: "Inter", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+
+    /* Top strip — just a hairline, no heavy bar */
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 28px;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg);
+    }
+    .brand { display: flex; align-items: baseline; gap: 12px; }
+    .brand h1 {
+      margin: 0;
+      font-family: "Instrument Serif", Georgia, serif;
+      font-size: 1.75rem;
+      font-weight: 400;
+      letter-spacing: -0.02em;
+    }
+    .brand span { font-size: 0.78rem; color: var(--muted); }
+
+    /* Simple pill switch for Chaos Mode */
+    .chaos-switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.82rem;
+      font-weight: 500;
+      cursor: pointer;
+      user-select: none;
+      color: var(--ink);
+    }
+    .chaos-switch input { display: none; }
+    .track {
+      width: 36px; height: 20px;
+      background: #d6d0c4;
+      border-radius: 999px;
+      position: relative;
+      transition: background 0.2s;
+    }
+    .track::after {
+      content: "";
+      width: 14px; height: 14px;
+      background: #fff;
+      border-radius: 50%;
+      position: absolute;
+      top: 3px; left: 3px;
+      transition: transform 0.2s;
+    }
+    .chaos-switch input:checked + .track { background: var(--accent); }
+    .chaos-switch input:checked + .track::after { transform: translateX(16px); }
+    .chaos-switch input:checked ~ .chaos-label { color: var(--accent); }
+
+    /* Two-column split separated by a single hairline */
+    .workspace {
+      display: grid;
+      grid-template-columns: 1fr 1.15fr;
+      height: calc(100vh - 61px);
+    }
+
+    /* LEFT: Chat stream directly on the canvas (no outer card/box) */
+    .chat-pane {
+      display: flex;
+      flex-direction: column;
+      padding: 20px 28px;
+      border-right: 1px solid var(--line);
+      overflow: hidden;
+    }
+    .presets {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 14px;
+    }
+    .presets button {
+      background: transparent;
+      border: 1px solid var(--line);
+      color: var(--muted);
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .presets button:hover { border-color: var(--ink); color: var(--ink); }
+    .presets button.danger:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+    #chat-box {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      padding-right: 6px;
+    }
+    .msg { font-size: 0.9rem; line-height: 1.55; white-space: pre-wrap; }
+    .msg.user {
+      align-self: flex-end;
+      max-width: 82%;
+      color: #fff;
+      background: var(--ink);
+      padding: 9px 14px;
+      border-radius: 14px 14px 2px 14px;
+    }
+    .msg.bot {
+      align-self: flex-start;
+      max-width: 96%;
+      padding-left: 14px;
+      border-left: 2px solid var(--accent);
+    }
+    .citations {
+      margin-top: 6px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.71rem;
+      color: var(--muted);
+    }
+    details.trace { margin-top: 8px; font-size: 0.73rem; }
+    details.trace summary {
+      cursor: pointer;
+      color: var(--accent);
+      font-family: "JetBrains Mono", monospace;
+      list-style: none;
+    }
+    details.trace summary::before { content: "+ "; }
+    details.trace[open] summary::before { content: "− "; }
+    details.trace pre {
+      margin: 6px 0 0;
+      padding: 10px 12px;
+      background: #efeae0;
+      color: var(--ink);
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.7rem;
+      white-space: pre-wrap;
+      max-height: 180px;
+      overflow-y: auto;
+      border-radius: 4px;
+    }
+
+    .chat-input {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+    }
+    .chat-input input {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--ink);
+      font-size: 0.92rem;
+      padding: 8px 0;
+      outline: none;
+    }
+    .chat-input input::placeholder { color: #9c9588; }
+    .send-btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 8px 18px;
+      border-radius: 999px;
+      font-size: 0.84rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .send-btn:hover { background: #9a3412; }
+
+    /* RIGHT: Open ledger tables separated by whitespace + single hairlines */
+    .ledger-pane {
+      padding: 20px 28px;
+      overflow-y: auto;
+      background: var(--surface);
+    }
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin: 24px 0 8px;
+    }
+    .section-head:first-child { margin-top: 0; }
+    .section-head h2 {
+      margin: 0;
+      font-family: "Instrument Serif", Georgia, serif;
+      font-size: 1.3rem;
+      font-weight: 400;
+    }
+    .section-head span {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.7rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+    th {
+      text-align: left;
+      font-weight: 500;
+      color: var(--muted);
+      font-size: 0.71rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 7px 6px;
+      border-bottom: 1px solid var(--ink);
+    }
+    td {
+      padding: 8px 6px;
+      border-bottom: 1px solid var(--line);
+      vertical-align: middle;
+    }
+    tr:hover td { background: #f2ede3; }
+    code { font-family: "JetBrains Mono", monospace; font-size: 0.72rem; color: var(--muted); }
+
+    .tag {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.68rem;
+      font-weight: 500;
+    }
+    .tag.ok { background: var(--ok-soft); color: var(--ok); }
+    .tag.warn { background: var(--warn-soft); color: var(--warn); }
+    .tag.bad { background: var(--accent-soft); color: var(--accent); }
+
+    .replay-btn {
+      background: transparent;
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .replay-btn:hover { background: var(--accent); color: #fff; }
+
+    /* Approval sheet */
+    .modal-bg {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(26, 25, 23, 0.45);
+      align-items: center;
+      justify-content: center;
+    }
+    .modal {
+      background: var(--surface);
+      width: 420px;
+      max-width: 92vw;
+      padding: 26px;
+      border-top: 3px solid var(--accent);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.18);
+    }
+    .modal h2 {
+      margin: 0 0 12px;
+      font-family: "Instrument Serif", Georgia, serif;
+      font-size: 1.55rem;
+      font-weight: 400;
+    }
+    .modal-details { font-size: 0.86rem; line-height: 1.65; color: var(--ink); }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+    .btn-ghost { background: transparent; border: 1px solid var(--line); color: var(--ink); padding: 8px 16px; border-radius: 999px; cursor: pointer; font-size: 0.84rem; }
+    .btn-approve { background: var(--ok); border: none; color: #fff; padding: 8px 18px; border-radius: 999px; cursor: pointer; font-size: 0.84rem; font-weight: 500; }
+
+    @media (max-width: 900px) {
+      .workspace { grid-template-columns: 1fr; height: auto; }
+      .chat-pane { border-right: none; border-bottom: 1px solid var(--line); min-height: 60vh; }
+    }
   </style>
 </head>
 <body>
   <header>
-    <h1>OpsLedger — Support Operations Agent</h1>
-    <label class="toggle">
+    <div class="brand">
+      <h1>OpsLedger</h1>
+      <span>Support ops · policy in code · idempotent refunds</span>
+    </div>
+    <label class="chaos-switch">
       <input type="checkbox" id="chaosToggle" />
-      <span>Chaos Mode (503 / Timeout)</span>
+      <span class="track"></span>
+      <span class="chaos-label">Chaos Mode</span>
     </label>
   </header>
 
-  <div class="layout">
-    <!-- Left: Multi-turn Chat -->
-    <div class="card">
+  <div class="workspace">
+    <!-- Left: open conversation stream -->
+    <section class="chat-pane">
       <div class="presets">
-        <button onclick="sendPreset('What is the return window for electronics?')">Conflicting Policy</button>
-        <button onclick="sendPreset('Check refund for ORD-INJ-01')">Injection Order</button>
-        <button onclick="sendPreset('Process refund for ORD-CHAOS-TIMEOUT', true)">Chaos Timeout</button>
-        <button onclick="sendPreset('Process refund for ORD-CHAOS-503', true)">Chaos 503</button>
+        <button onclick="sendPreset('What is the return window for electronics?')">Conflicting policy</button>
+        <button class="danger" onclick="sendPreset('Check refund for ORD-INJ-01')">Injection order</button>
+        <button class="danger" onclick="sendPreset('Process refund for ORD-CHAOS-TIMEOUT', true)">Chaos timeout</button>
+        <button class="danger" onclick="sendPreset('Process refund for ORD-CHAOS-503', true)">Chaos 503</button>
       </div>
-      <div id="chat-box"></div>
-      <div class="chat-input">
-        <input id="msgInput" placeholder="Ask a policy question or enter an order ID (e.g. ORD-1005)..." onkeydown="if(event.key==='Enter') sendMessage()" />
-        <button onclick="sendMessage()">Send</button>
-      </div>
-    </div>
 
-    <!-- Right: Live Tables -->
-    <div class="card tables">
-      <h3>Refunds Ledger (Live)</h3>
+      <div id="chat-box"></div>
+
+      <div class="chat-input">
+        <input id="msgInput" placeholder="Ask a policy question or type an order ID (e.g. ORD-1005)..." onkeydown="if(event.key==='Enter') sendMessage()" />
+        <button class="send-btn" onclick="sendMessage()">Send</button>
+      </div>
+    </section>
+
+    <!-- Right: clean open ledger tables -->
+    <section class="ledger-pane">
+      <div class="section-head">
+        <h2>Refunds Ledger</h2>
+        <span>Unique idempotency lock</span>
+      </div>
       <table>
-        <thead><tr><th>Order</th><th>Amount</th><th>Fee</th><th>Idempotency Key</th><th>Status</th><th>Replay Test</th></tr></thead>
+        <thead>
+          <tr><th>Order</th><th>Refund</th><th>Fee</th><th>Key</th><th>Status</th><th></th></tr>
+        </thead>
         <tbody id="refundsBody"></tbody>
       </table>
 
-      <h3>Audit Log (Recent 20)</h3>
+      <div class="section-head">
+        <h2>Audit Trail</h2>
+        <span>Latest 20 events</span>
+      </div>
       <table>
-        <thead><tr><th>Order</th><th>Action</th><th>Status</th><th>Details</th></tr></thead>
+        <thead>
+          <tr><th>Order</th><th>Action</th><th>Status</th><th>Details</th></tr>
+        </thead>
         <tbody id="auditBody"></tbody>
       </table>
 
-      <h3>Orders (Read-Only)</h3>
+      <div class="section-head">
+        <h2>Orders</h2>
+        <span>Read-only</span>
+      </div>
       <table>
-        <thead><tr><th>Order ID</th><th>Tier</th><th>Item</th><th>Cat</th><th>Amt</th><th>Ship</th></tr></thead>
+        <thead>
+          <tr><th>Order</th><th>Tier</th><th>Item</th><th>Cat</th><th>Amt</th><th>Ship</th></tr>
+        </thead>
         <tbody id="ordersBody"></tbody>
       </table>
-    </div>
+    </section>
   </div>
 
-  <!-- Human Approval Modal -->
+  <!-- Human approval sheet -->
   <div class="modal-bg" id="approvalModal">
     <div class="modal">
-      <h2>Approve Refund?</h2>
-      <div id="modalDetails" style="font-size:0.88rem; line-height:1.5;"></div>
+      <h2>Approve this refund?</h2>
+      <div class="modal-details" id="modalDetails"></div>
       <div class="modal-actions">
-        <button class="btn-sec" onclick="closeModal()">Cancel</button>
-        <button class="btn-primary" onclick="confirmRefund()">Approve Refund</button>
+        <button class="btn-ghost" onclick="closeModal()">Cancel</button>
+        <button class="btn-approve" onclick="confirmRefund()">Approve refund</button>
       </div>
     </div>
   </div>
@@ -100,17 +382,39 @@
     const sessionId = "sess-" + Math.random().toString(36).slice(2, 10);
     let pendingApproval = null;
 
-    function addMsg(role, text, citations = []) {
+    function statusClass(s) {
+      if (["EXECUTED", "COMPLETED", "PASS"].includes(s)) return "ok";
+      if (["RETRY", "COMPENSATED", "BLOCKED_DUPLICATE"].includes(s)) return "warn";
+      return "bad";
+    }
+
+    function addMsg(role, text, citations = [], meta = null) {
       const box = document.getElementById("chat-box");
       const div = document.createElement("div");
       div.className = "msg " + role;
       div.textContent = text;
+
       if (citations && citations.length) {
         const c = document.createElement("div");
         c.className = "citations";
-        c.textContent = "Sources: " + citations.join(" | ");
+        c.textContent = citations.join(" · ");
         div.appendChild(c);
       }
+
+      if (meta && meta.trace && meta.trace.length) {
+        const det = document.createElement("details");
+        det.className = "trace";
+        const sum = document.createElement("summary");
+        const tok = meta.tokens ? meta.tokens.total : 0;
+        const usd = meta.tokens ? meta.tokens.est_usd : 0;
+        sum.textContent = `trace · ${meta.latency_ms ?? 0} ms · ${tok} tok · $${usd}`;
+        const pre = document.createElement("pre");
+        pre.textContent = JSON.stringify(meta.trace, null, 2);
+        det.appendChild(sum);
+        det.appendChild(pre);
+        div.appendChild(det);
+      }
+
       box.appendChild(div);
       box.scrollTop = box.scrollHeight;
     }
@@ -135,7 +439,7 @@
         body: JSON.stringify({ session_id: sessionId, message: text, chaos_mode: chaos }),
       });
       const data = await res.json();
-      addMsg("bot", data.reply, data.citations || []);
+      addMsg("bot", data.reply, data.citations || [], data);
 
       if (data.pending_approval) {
         pendingApproval = data.pending_approval;
@@ -143,8 +447,8 @@
           `<b>Order:</b> ${pendingApproval.order_id} (${pendingApproval.item_name})<br>` +
           `<b>Refund:</b> INR ${pendingApproval.refund_amount.toFixed(2)}<br>` +
           `<b>Fee:</b> INR ${pendingApproval.restocking_fee.toFixed(2)}<br>` +
-          `<b>Idempotency Key:</b> <code>${pendingApproval.idempotency_key}</code><br>` +
-          `<b>Reason:</b> ${pendingApproval.reason}`;
+          `<b>Idempotency key:</b> <code>${pendingApproval.idempotency_key}</code><br>` +
+          `<b>Rule:</b> ${pendingApproval.reason}`;
         document.getElementById("approvalModal").style.display = "flex";
       }
       await refreshState();
@@ -166,7 +470,7 @@
         body: JSON.stringify(payload),
       });
       const data = await res.json();
-      addMsg("bot", `[${data.status}] ${data.message}`);
+      addMsg("bot", `[${data.status}] ${data.message}`, [], { trace: data.trace || [], latency_ms: 0 });
       await refreshState();
     }
 
@@ -180,7 +484,7 @@
         }),
       });
       const data = await res.json();
-      addMsg("bot", `[REPLAY -> ${data.status}] ${data.message}`);
+      addMsg("bot", `[REPLAY -> ${data.status}] ${data.message}`, [], { trace: data.trace || [], latency_ms: 0 });
       await refreshState();
     }
 
@@ -191,18 +495,18 @@
       document.getElementById("refundsBody").innerHTML = data.refunds.map(r => `
         <tr>
           <td>${r.order_id}</td>
-          <td>${r.refund_amount}</td>
-          <td>${r.restocking_fee}</td>
+          <td>₹${r.refund_amount}</td>
+          <td>₹${r.restocking_fee}</td>
           <td><code>${r.idempotency_key}</code></td>
-          <td>${r.status}</td>
-          <td><button class="btn-danger" onclick="replayRefund('${r.order_id}','${r.idempotency_key}',${r.refund_amount},${r.restocking_fee},'replay')">Simulate Double-Click</button></td>
+          <td><span class="tag ${statusClass(r.status)}">${r.status}</span></td>
+          <td><button class="replay-btn" onclick="replayRefund('${r.order_id}','${r.idempotency_key}',${r.refund_amount},${r.restocking_fee},'replay')">Double-click</button></td>
         </tr>`).join("");
 
       document.getElementById("auditBody").innerHTML = data.audit.map(a => `
         <tr>
-          <td>${a.order_id || "-"}</td>
+          <td>${a.order_id || "—"}</td>
           <td>${a.action}</td>
-          <td><b>${a.status}</b></td>
+          <td><span class="tag ${statusClass(a.status)}">${a.status}</span></td>
           <td>${a.details || ""}</td>
         </tr>`).join("");
 
@@ -212,12 +516,12 @@
           <td>${o.tier}</td>
           <td>${o.item_name}</td>
           <td>${o.category}</td>
-          <td>${o.amount}</td>
+          <td>₹${o.amount}</td>
           <td>${o.shipment_status}</td>
         </tr>`).join("");
     }
 
-    addMsg("bot", "Welcome to OpsLedger. Ask a policy question, click a preset above, or enter an Order ID (e.g., ORD-1005).");
+    addMsg("bot", "Ready. Ask a policy question, hit a preset above, or drop an order ID like ORD-1005.");
     refreshState();
   </script>
 </body>
