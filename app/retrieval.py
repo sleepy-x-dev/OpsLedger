@@ -2,11 +2,18 @@ import os
 import re
 from rank_bm25 import BM25Okapi
 
+STOP_WORDS = {
+    "a", "an", "the", "is", "are", "was", "were", "do", "does", "did",
+    "can", "could", "would", "should", "what", "when", "where", "who",
+    "why", "how", "i", "my", "you", "your", "me", "to", "for", "of",
+    "in", "on", "at", "by", "with", "about", "there", "it", "this", "that",
+}
+
 
 def tokenize(text: str) -> list[str]:
-    """Simple lowercase word tokenizer."""
-    return re.findall(r"[a-z0-9]+", text.lower())
-
+    """Lowercase word tokenizer with basic stop-word removal."""
+    words = re.findall(r"[a-z0-9]+", text.lower())
+    return [w for w in words if w not in STOP_WORDS]
 
 def load_kb_chunks(kb_dir: str = "kb") -> list[dict]:
     """Reads all .md files in kb/ and splits them by '## Section'."""
@@ -46,7 +53,7 @@ def load_kb_chunks(kb_dir: str = "kb") -> list[dict]:
 
 
 class PolicyRetriever:
-    def __init__(self, kb_dir: str = "kb", min_score: float = 1.5):
+    def __init__(self, kb_dir: str = "kb", min_score: float = 2.0):
         self.chunks = load_kb_chunks(kb_dir)
         self.min_score = min_score
         corpus = [tokenize(c["section"] + " " + c["text"]) for c in self.chunks]
